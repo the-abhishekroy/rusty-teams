@@ -1103,7 +1103,7 @@ fn call_card_mode(
     }
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 fn call_cards_while_desktop_connected(toasts: &[(CallToast, f32)]) -> Vec<(CallToast, f32)> {
     toasts
         .iter()
@@ -1137,20 +1137,35 @@ impl NotificationCenter {
     ///   the fallback when no daemon with `actions` is connected.
     #[cfg(desktop_toasts)]
     fn card_is_the_alert(&self, key: CallToast) -> bool {
-        self.call_opening.contains(&key)
+        // macOS shows every call and reminder as a card, never as a banner.
+        cfg!(target_os = "macos")
+            || self.call_opening.contains(&key)
             || self
                 .call_windows
                 .get(&key)
                 .is_some_and(|window| window.anchored.is_some())
     }
 
-    /// macOS has no layer shell: a connected notification service is the only alert, so no card
-    /// stays open beside its banner.
+    /// Like Teams on macOS, an incoming call or a meeting reminder is the app's own card: it
+    /// stays until it is answered or dismissed, with Accept / Decline or Join / Snooze, where a
+    /// Notification Center banner would fade after a few seconds. Chat messages use banners.
     #[cfg(target_os = "macos")]
     fn sync_ring_cards(&mut self, cx: &mut Context<Self>) {
-        let stale: Vec<CallToast> = self.call_windows.keys().copied().collect();
+        let rings = call_cards_while_desktop_connected(&self.call_toasts(cx));
+        let stale: Vec<CallToast> = self
+            .call_windows
+            .keys()
+            .copied()
+            .filter(|key| !rings.iter().any(|(toast, _)| toast == key))
+            .collect();
         for key in stale {
             self.close_call_window(key, cx);
+        }
+        let area = self.work_area(cx);
+        let heights: Vec<f32> = rings.iter().map(|(_, height)| *height).collect();
+        let slots = layout::stack_slots(area, self.settings.corner, &heights, false);
+        for ((key, _), slot) in rings.iter().zip(slots.toasts.iter()) {
+            self.place_call_toast(*key, *slot, area, cx);
         }
     }
 
